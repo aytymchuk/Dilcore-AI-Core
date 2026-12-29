@@ -1,9 +1,9 @@
-"""Authentication dependencies using Auth0."""
+"""Authentication dependencies using Clerk."""
 
 from __future__ import annotations
 
 import logging
-from typing import Annotated
+from typing import Annotated, Any
 
 import jwt
 from fastapi import Depends, HTTPException, Security, status
@@ -19,29 +19,48 @@ from application.abstractions.abc_user_context_provider import (
 from application.domain.current_user import CurrentUser
 from infrastructure.user_provider import set_user_id
 from shared.config import Settings, get_settings
+from shared.config.settings import ClerkSettings
 from shared.exceptions import AuthenticationError, ConfigurationError
 
 logger = logging.getLogger(__name__)
 
 
+_ACCESS_TOKEN_TYPE = "at+jwt"
+
 # To avoid recreating the JWK client on every request, we can cache it
 _jwks_clients: dict[str, PyJWKClient] = {}
 
 
-def get_jwks_client(domain: str) -> PyJWKClient:
-    """Get or create a cached JWKS client for the given Auth0 domain."""
-    if domain not in _jwks_clients:
-        jwks_url = f"https://{domain}/.well-known/jwks.json"
-        _jwks_clients[domain] = PyJWKClient(jwks_url)
-    return _jwks_clients[domain]
+def get_jwks_client(issuer: str) -> PyJWKClient:
+    """Get or create a cached JWKS client for the given Clerk issuer."""
+    if issuer not in _jwks_clients:
+        _jwks_clients[issuer] = PyJWKClient(f"{issuer}/.well-known/jwks.json")
+    return _jwks_clients[issuer]
 
 
-class Auth0UserContextProvider(AbcUserContextProvider):
-    """Auth0 implementation of AbcUserContextProvider."""
+def _decode_access_token(token: str, clerk: ClerkSettings) -> dict[str, Any]:
+    """Return the claims of a valid Clerk OAuth access token."""
+    signing_key = get_jwks_client(clerk.issuer).get_signing_key_from_jwt(token)
+    payload = jwt.decode(
+        token,
+        signing_key.key,
+        algorithms=["RS256"],
+        audience=clerk.audience,
+        issuer=clerk.issuer,
+        options={"require": ["exp", "aud", "iss", "sub"]},
+    )
+
+    # Session and ID tokens carry the same signature, so only the type tells them apart.
+    if jwt.get_unverified_header(token).get("typ") != _ACCESS_TOKEN_TYPE:
+        raise jwt.InvalidTokenError("Not an access token.")
+
+    return payload
+
+
+class ClerkUserContextProvider(AbcUserContextProvider):
+    """Clerk implementation of AbcUserContextProvider."""
 
     def __init__(self, token: str, settings: Settings):
-        if settings.authentication.auth0 is None:
-            raise ConfigurationError("Auth0 settings are missing.")
         self._token = token
         self.settings = settings
         self._resolved_user: CurrentUser | None = None
@@ -58,29 +77,15 @@ class Auth0UserContextProvider(AbcUserContextProvider):
             return "UNKNOWN"
 
     def resolve_current_user(self) -> CurrentUser:
-        """Verify the Auth0 token and extract user claims."""
+        """Verify the Clerk token and extract user claims."""
         if self._resolved_user:
             return self._resolved_user
 
-        if self.settings.authentication.auth0 is None:
-            raise ConfigurationError("Auth0 settings are missing.")
-
-        token = self._token
-        domain = self.settings.authentication.auth0.domain
-        audience = self.settings.authentication.auth0.audience
-
-        jwks_client = get_jwks_client(domain)
+        if self.settings.authentication.clerk is None:
+            raise ConfigurationError("Clerk settings are missing.")
 
         try:
-            signing_key = jwks_client.get_signing_key_from_jwt(token)
-            payload = jwt.decode(
-                token,
-                signing_key.key,
-                algorithms=["RS256"],
-                audience=audience,
-                issuer=f"https://{domain}/",
-                options={"verify_exp": True, "verify_aud": True, "verify_iss": True},
-            )
+            payload = _decode_access_token(self._token, self.settings.authentication.clerk)
 
             user_id = payload.get("sub")
             if not user_id:
@@ -90,8 +95,8 @@ class Auth0UserContextProvider(AbcUserContextProvider):
 
             self._resolved_user = CurrentUser(
                 user_id=user_id,
-                email=payload.get("email") or payload.get("https://schema.org/email"),
-                full_name=payload.get("name") or payload.get("https://schema.org/name"),
+                email=payload.get("email"),
+                full_name=payload.get("name"),
             )
             return self._resolved_user
         except jwt.ExpiredSignatureError as e:
@@ -104,24 +109,17 @@ class Auth0UserContextProvider(AbcUserContextProvider):
 
 def get_oauth2_scheme() -> OAuth2AuthorizationCodeBearer:
     """Build an OAuth2 scheme dependency that FastAPI can inspect for OpenAPI."""
-    settings = get_settings()
-    if settings.authentication.auth0 is None:
+    clerk = get_settings().authentication.clerk
+    if clerk is None:
         # Fallback for local development
         return OAuth2AuthorizationCodeBearer(
             authorizationUrl="/authorize",
             tokenUrl="/token",
         )
 
-    domain = settings.authentication.auth0.domain
-    audience = settings.authentication.auth0.audience
-
-    # Appending audience is required to get a JWT instead of an opaque token.
-    authorization_url = f"https://{domain}/authorize?audience={audience}"
-    token_url = f"https://{domain}/oauth/token"
-
     return OAuth2AuthorizationCodeBearer(
-        authorizationUrl=authorization_url,
-        tokenUrl=token_url,
+        authorizationUrl=f"{clerk.issuer}/oauth/authorize",
+        tokenUrl=f"{clerk.issuer}/oauth/token",
     )
 
 
@@ -134,8 +132,8 @@ async def get_active_user_context_provider(
     token: Annotated[str, Security(AUTH_SCHEME)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> AbcCurrentUserResolver:
-    """Dependency to provide the AbcCurrentUserResolver (e.g. Auth0)."""
-    return Auth0UserContextProvider(token, settings)
+    """Dependency to provide the AbcCurrentUserResolver (e.g. Clerk)."""
+    return ClerkUserContextProvider(token, settings)
 
 
 async def verify_token(

@@ -8,6 +8,7 @@ from fastapi.openapi.utils import get_openapi
 from scalar_fastapi import get_scalar_api_reference
 
 from shared.config import get_settings
+from shared.config.settings import ClerkSettings
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +44,31 @@ def custom_openapi(app: FastAPI) -> dict[str, Any]:
     return app.openapi_schema
 
 
+def _scalar_authentication(clerk: ClerkSettings | None) -> dict[str, Any]:
+    """Sign-in for the API reference: a public client with PKCE, so it holds no secret."""
+    if clerk is None or not clerk.docs_client_id:
+        return {}
+
+    # Clerk puts the requested resource into the token's audience.
+    resource = {"resource": clerk.audience}
+    return {
+        "preferredSecurityScheme": "OAuth2AuthorizationCodeBearer",
+        "securitySchemes": {
+            "OAuth2AuthorizationCodeBearer": {
+                "flows": {
+                    "authorizationCode": {
+                        "x-scalar-client-id": clerk.docs_client_id,
+                        "x-usePkce": "SHA-256",
+                        "x-scalar-security-query": resource,
+                        "x-scalar-security-body": resource,
+                        "selectedScopes": ["openid", "profile", "email"],
+                    }
+                }
+            }
+        },
+    }
+
+
 def setup_openapi(app: FastAPI) -> None:
     """Configure OpenAPI schema and documentation routes."""
     app.openapi = lambda: custom_openapi(app)  # noqa: E731
@@ -65,27 +91,9 @@ def setup_openapi(app: FastAPI) -> None:
             spec_url,
         )
 
-        auth0 = settings.authentication.auth0
-        authentication = None
-        if auth0 is not None:
-            authentication = {
-                "preferredSecurityScheme": "OAuth2AuthorizationCodeBearer",
-                "securitySchemes": {
-                    "OAuth2AuthorizationCodeBearer": {
-                        "flows": {
-                            "authorizationCode": {
-                                "x-scalar-client-id": auth0.client_id,
-                                "clientSecret": auth0.client_secret.get_secret_value(),
-                                "selectedScopes": ["openid", "profile", "email"],
-                            }
-                        }
-                    }
-                },
-            }
-
         return get_scalar_api_reference(
             openapi_url=spec_url,
             title=f"{settings.application.name} - API Reference",
             scalar_js_url=_SCALAR_CDN,
-            authentication=authentication or {},
+            authentication=_scalar_authentication(settings.authentication.clerk),
         )

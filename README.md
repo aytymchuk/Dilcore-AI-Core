@@ -47,6 +47,18 @@ A Python AI agent built with LangChain and OpenRouter that generates structured 
 5. **Open API docs**
    - Navigate to <http://localhost:8080/scalar>
 
+## Authentication
+
+The API accepts Clerk OAuth access tokens only (`typ` is `at+jwt`) and passes them on to the Platform API. Configure it under `AuthenticationSettings:Clerk`, in Azure App Configuration or in `.env`:
+
+| Setting | Environment variable | Value |
+|---------|----------------------|-------|
+| `Authority` | `AUTHENTICATION__CLERK__AUTHORITY` | Issuer URL of the Clerk instance |
+| `Audience` | `AUTHENTICATION__CLERK__AUDIENCE` | Audience of the access tokens, the same as the Platform API's |
+| `DocsClientId` | `AUTHENTICATION__CLERK__DOCS_CLIENT_ID` | Public OAuth client for signing in at `/scalar` (optional) |
+
+The Clerk client must allow `<base URL>/scalar` as a redirect URI.
+
 ## API Endpoints
 
 ### Metadata Generation
