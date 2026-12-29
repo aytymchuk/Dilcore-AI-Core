@@ -36,31 +36,29 @@ class OpenRouterSettings(BaseModel):
     model: str = Field(default="openai/gpt-oss-20b:free", alias="Model")
 
 
-class Auth0Settings(BaseModel):
-    """Auth0 tenant and API configuration (maps to AIAgent.AuthenticationSettings.Auth0 in JSON)."""
+class ClerkSettings(BaseModel):
+    """Clerk instance and API configuration (maps to AIAgent.AuthenticationSettings.Clerk in JSON)."""
 
     model_config = ConfigDict(populate_by_name=True)
 
-    domain: str = Field(default="example.auth0.com", alias="Domain", description="Auth0 tenant domain")
-    client_id: str = Field(
-        default="placeholder_client_id", alias="ClientId", description="Auth0 client ID for OpenAPI / Swagger UI"
+    authority: str = Field(alias="Authority", min_length=1, description="Issuer URL of the Clerk instance")
+    audience: str = Field(alias="Audience", min_length=1, description="Audience of API access tokens")
+    docs_client_id: str | None = Field(
+        default=None, alias="DocsClientId", description="Public OAuth client ID for the API reference"
     )
-    client_secret: SecretStr = Field(
-        default=SecretStr("placeholder_secret"),
-        alias="ClientSecret",
-        description="Auth0 client secret for OpenAPI / Swagger UI",
-    )
-    audience: str = Field(
-        default="https://api.example.com", alias="Audience", description="Auth0 API audience identifier"
-    )
+
+    @property
+    def issuer(self) -> str:
+        """Authority without a trailing slash, as Clerk writes it into tokens."""
+        return self.authority.rstrip("/")
 
 
 class AuthenticationSettings(BaseModel):
-    """Wrapper for authentication providers (maps to AIAgent.AuthenticationSettings in JSON)."""
+    """Wrapper for authentication (maps to AIAgent.AuthenticationSettings in JSON)."""
 
     model_config = ConfigDict(populate_by_name=True)
 
-    auth0: Auth0Settings | None = Field(default=None, alias="Auth0")
+    clerk: ClerkSettings | None = Field(default=None, alias="Clerk")
 
 
 class MongoDBSettings(BaseModel):
